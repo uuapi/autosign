@@ -114,7 +114,7 @@ jobs:
           echo "指纹一致：$ACTUAL"
 
       - name: Upload signed artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: signed-apk
           path: ${{ steps.autosign.outputs.signed-dir }}/*.apk
