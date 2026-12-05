@@ -21,12 +21,12 @@
 ```mermaid
 flowchart LR
     P["APK 项目<br/>push / tag"] --> A["GitHub Actions"]
-    S["Secrets<br/>keystore · Base64"] -. "解码到临时目录<br/>600 权限" .-> A
+    S["Secrets<br/>keystore · Base64"] -.-> A
     A --> Z["zipalign<br/>4 字节对齐"]
-    Z --> G["apksigner sign<br/>按 minSdk 选 v1/v2/v3"]
+    Z --> G["apksigner sign<br/>按 minSdk 选方案"]
     G --> V{"verify<br/>回读证书指纹"}
-    V -- "通过" --> R["Release / Artifact"]
-    V -- "失败" --> F["删除产物<br/>构建失败"]
+    V -->|通过| R["Release / Artifact"]
+    V -->|失败| F["删除产物<br/>构建失败"]
     style S fill:#1f6feb,color:#fff
     style V fill:#8957e5,color:#fff
     style F fill:#da3633,color:#fff
@@ -226,24 +226,20 @@ sequenceDiagram
     participant CI as GitHub Actions
     participant AS as autosign
     participant SDK as build-tools
-    participant OUT as 产物
-
-    CI->>AS: apk-path + Secrets（环境变量）
-    AS->>AS: Base64 解码 → RUNNER_TEMP/keystore.jks (600)
-    AS->>SDK: zipalign -p -f 4
+    CI->>AS: apk-path 与 Secrets
+    AS->>AS: Base64 解码到临时目录
+    AS->>SDK: zipalign 对齐
     SDK-->>AS: aligned.apk
-    AS->>SDK: apksigner sign（ks-pass env:）
+    AS->>SDK: apksigner sign
     SDK-->>AS: 已签名 APK
-    AS->>SDK: apksigner verify --print-certs
+    AS->>SDK: apksigner verify
     SDK-->>AS: 证书指纹
-    alt 指纹匹配 expected-cert-sha256
-        AS->>OUT: 保留产物 + SHA256SUMS
-        AS->>CI: outputs + Job Summary
+    alt 指纹匹配
+        AS->>CI: outputs 与 Job Summary
     else 不匹配或校验失败
-        AS->>OUT: 删除产物
-        AS->>CI: 退出码 1
+        AS->>CI: 删除产物并退出 1
     end
-    AS->>AS: if always() 删除临时密钥库
+    AS->>AS: 删除临时密钥库
 ```
 
 ### 签名方案如何选择
@@ -276,19 +272,18 @@ v4 被显式关闭——它只服务于 `adb install --incremental`，会在产�
 
 ```mermaid
 flowchart TB
-    subgraph T1["✅ 信任"]
-        GH["GitHub 平台<br/>Secrets 存储 · 日志打码"]
+    subgraph T1["信任"]
+        GH["GitHub 平台<br/>Secrets · 日志打码"]
         RUN["托管 Runner 镜像"]
     end
-    subgraph T2["⚠️ 部分信任"]
+    subgraph T2["部分信任"]
         TH["第三方 Action"]
         DP["构建依赖"]
     end
-    subgraph T3["❌ 不信任"]
+    subgraph T3["不信任"]
         FK["Fork PR"]
         VS["公开访客"]
     end
-    T1 --> T2 --> T3
     style T1 fill:#238636,color:#fff
     style T2 fill:#9e6a03,color:#fff
     style T3 fill:#da3633,color:#fff
@@ -384,11 +379,11 @@ flowchart TB
 flowchart LR
     A["keystore + 密码配置"] --> B["打包 zip"]
     B --> C{"解包回读<br/>比对指纹"}
-    C -- "一致" --> D["AES-256 加密"]
-    C -- "不一致" --> X["中止，不留备份"]
+    C -->|一致| D["AES-256 加密"]
+    C -->|不一致| X["中止，不留备份"]
     D --> E{"解密回读<br/>比对 SHA-256"}
-    E -- "一致" --> F["删除明文 zip<br/>保留 .enc"]
-    E -- "不一致" --> X
+    E -->|一致| F["删除明文 zip<br/>保留 .enc"]
+    E -->|不一致| X
     style F fill:#238636,color:#fff
     style X fill:#da3633,color:#fff
 ```
