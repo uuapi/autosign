@@ -2,6 +2,25 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.1] — 2026-12-05
+
+依赖升级与文档改版，**无行为变更**。
+
+### 变更
+
+- `actions/checkout` v4 → v7
+- `actions/setup-java` v4 → v6
+- `actions/upload-artifact` v4 → v7
+- 示例中的 `softprops/action-gh-release` v2 → v3
+
+上述均为 Node 20 → 24 运行时升级与 ESM 迁移，输入输出接口未变，
+不影响本项目的任何用法。
+
+### 文档
+
+- README 全面改版：流程图、信任边界图、方案对比、可折叠参考表
+- `CONTRIBUTING.md` 补充分支保护、标签规则与发布流程
+
 ## [1.1.0] — 2026-12-05
 
 文档体系与工程化完善，无破坏性改动。

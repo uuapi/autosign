@@ -1,50 +1,61 @@
+<div align="center">
+
 # autosign
+
+**自持 Android 签名密钥的自动化签名工具链**
+
+用你自己的密钥给 APK 签名 · 一行 `uses:` 接入 CI · 无外部服务依赖
 
 [![Self test](https://github.com/uuapi/autosign/actions/workflows/self-test.yml/badge.svg)](https://github.com/uuapi/autosign/actions/workflows/self-test.yml)
 [![Lint workflows](https://github.com/uuapi/autosign/actions/workflows/lint-workflows.yml/badge.svg)](https://github.com/uuapi/autosign/actions/workflows/lint-workflows.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-1.1.1-2ea44f.svg)](CHANGELOG.md)
+[![Runner](https://img.shields.io/badge/runner-ubuntu%20%7C%20macOS-informational.svg)](#环境要求)
 
-**自持 Android 签名密钥的自动化签名工具链。** 部署为一个 GitHub 复合 Action，
-任何 APK 项目加一行 `uses:` 就能在 CI 里用你自己的密钥签名。
+[快速开始](#快速开始) · [工作原理](#工作原理) · [安全模型](#安全模型) · [排障手册](docs/troubleshooting.md) · [架构详解](docs/architecture.md)
 
-```
-你的 APK 项目 ──push──▶ GitHub Actions ──▶ autosign ──▶ 个人密钥签名 ──▶ Release / Artifact
-                                              ▲
-                                    密钥只在 Secrets 里
-```
+</div>
 
 ---
 
-## 目录
+```mermaid
+flowchart LR
+    P["APK 项目<br/>push / tag"] --> A["GitHub Actions"]
+    S["Secrets<br/>keystore · Base64"] -. "解码到临时目录<br/>600 权限" .-> A
+    A --> Z["zipalign<br/>4 字节对齐"]
+    Z --> G["apksigner sign<br/>按 minSdk 选 v1/v2/v3"]
+    G --> V{"verify<br/>回读证书指纹"}
+    V -- "通过" --> R["Release / Artifact"]
+    V -- "失败" --> F["删除产物<br/>构建失败"]
+    style S fill:#1f6feb,color:#fff
+    style V fill:#8957e5,color:#fff
+    style F fill:#da3633,color:#fff
+    style R fill:#238636,color:#fff
+```
 
-- [它解决什么问题](#它解决什么问题)
-- [快速开始](#快速开始)
-- [四种使用场景](#四种使用场景)
-- [工作原理](#工作原理)
-- [Action 参考](#action-参考)
-- [本地工具链](#本地工具链)
-- [备份与恢复](#备份与恢复)
-- [安全模型](#安全模型)
-- [版本与标签策略](#版本与标签策略)
-- [环境要求](#环境要求)
-- [项目结构](#项目结构)
-- [设计取舍](#设计取舍)
+<div align="center">
 
-延伸阅读：[架构与实现](docs/architecture.md) · [安全模型](docs/security.md) · [排障手册](docs/troubleshooting.md)
+| 🔐 **密钥自持** | ⚡ **零外部依赖** | 🛡️ **失败即拦截** |
+|:---:|:---:|:---:|
+| 只从 GitHub Secrets 读取<br/>落盘到临时目录，job 结束销毁 | runner 自带工具链<br/>不依赖第三方签名服务 | 校验不通过就删产物<br/>指纹不符立即中止 |
+| **📦 多形态支持** | **🔍 可核对** | **💾 可恢复** |
+| APK / AAB / 目录 / glob<br/>批量处理 | 输出证书指纹<br/>支持强制校验 | 备份 + 回读验证<br/>可选 AES-256 加密 |
+
+</div>
 
 ---
 
 ## 它解决什么问题
 
-Android 的签名密钥是应用身份。谁持有密钥，谁才能发布"可覆盖升级"的新版本。
-把这件事交给 CI 时，会遇到四个具体问题：
+Android 的签名密钥是应用身份——谁持有密钥，谁才能发布可覆盖升级的新版本。
+把它交给 CI 时会遇到四个具体问题：
 
 | 问题 | 后果 | 本项目的做法 |
 |---|---|---|
-| 密钥写进 `build.gradle` 或提交进仓库 | 泄露即永久失守，历史 commit 里也删不干净 | 只从 GitHub Secrets 读取，运行时落盘到 `$RUNNER_TEMP`，job 结束销毁 |
-| 第三方签名服务替你保管密钥 | 信任外包，且服务不可用时无法发版 | 无外部依赖，runner 自带工具链 |
-| 手写 `zipalign` + `apksigner` 脚本 | 顺序错、方案选错、校验漏做 | 封装成 Action，内置顺序与校验 |
-| 换了密钥却没人发现 | 用户装不上新版本，或收到错误签名的包 | `expected-cert-sha256` 强制指纹校验，不符即失败 |
+| 密钥写进 `build.gradle` 或提交进仓库 | 泄露即永久失守，历史 commit 删不干净 | 只从 Secrets 读取，运行时落盘到 `$RUNNER_TEMP`，job 结束销毁 |
+| 交给第三方签名服务保管 | 信任外包；服务挂了就无法发版 | 无外部依赖，runner 自带工具链 |
+| 手写 `zipalign` + `apksigner` 脚本 | 顺序错、方案选错、校验漏做 | 封装为 Action，内置顺序与校验 |
+| 换了密钥却无人察觉 | 用户装不上，或收到错误签名的包 | `expected-cert-sha256` 强制校验，不符即失败 |
 
 核心立场是 **fail-closed**：宁可构建失败，也不产出未通过校验或签名错误的产物。
 
@@ -52,10 +63,9 @@ Android 的签名密钥是应用身份。谁持有密钥，谁才能发布"可�
 
 ## 快速开始
 
-### 第 1 步 · 生成密钥（只做一次）
+### ① 生成密钥（只做一次）
 
 ```bash
-# macOS / Linux
 mkdir -p ~/.android-keys
 keytool -genkeypair -v -keystore ~/.android-keys/personal.keystore \
   -storetype PKCS12 -alias personal \
@@ -63,29 +73,23 @@ keytool -genkeypair -v -keystore ~/.android-keys/personal.keystore \
   -dname "CN=Your Name, O=Personal, C=CN"
 ```
 
-```powershell
-# Windows PowerShell
-keytool -genkeypair -v -keystore "$HOME\.android-keys\personal.keystore" `
-  -storetype PKCS12 -alias personal `
-  -keyalg RSA -keysize 2048 -validity 36500 `
-  -dname "CN=Your Name, O=Personal, C=CN"
-```
-
-Windows 也可以用一键脚本，它会生成随机强密码、写配置、收紧密钥目录 ACL：
+<details>
+<summary>Windows 一键脚本（生成 + 备份 + 全局 Gradle 注入）</summary>
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-local.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\backup-keys.ps1 -Encrypt -GeneratePassphrase
 ```
 
-> 密钥库 + 密码就是你应用的身份证。丢了它，已发布的应用**永远无法再升级**。
+</details>
+
+> ⚠️ 密钥库 + 密码就是你应用的身份证。丢了它，已发布的应用**永远无法再升级**。
 > 生成后立刻做[加密备份](#备份与恢复)。
 
-### 第 2 步 · 写入 Secrets
-
-把密钥库转成 Base64，然后加到**你要签名的那个仓库**（不是本仓库）：
+### ② 写入 Secrets
 
 ```powershell
+# Windows
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\.android-keys\personal.keystore")) | Set-Clipboard
 ```
 
@@ -94,6 +98,8 @@ base64 -w0 ~/.android-keys/personal.keystore      # Linux
 base64 -i ~/.android-keys/personal.keystore       # macOS
 ```
 
+加到**你要签名的那个仓库**（不是本仓库）：
+
 | Secret | 值 |
 |---|---|
 | `AUTOSIGN_KEYSTORE_BASE64` | 上面那串 Base64 |
@@ -101,7 +107,7 @@ base64 -i ~/.android-keys/personal.keystore       # macOS
 | `AUTOSIGN_KEY_ALIAS` | `personal` |
 | `AUTOSIGN_KEY_PASSWORD` | 密钥密码（PKCS12 下通常与库密码相同） |
 
-建议再加一个**仓库变量**（Variable，不是 Secret）用来锁定密钥身份：
+再补一个**仓库变量**锁定密钥身份：
 
 | Variable | 值 |
 |---|---|
@@ -115,7 +121,7 @@ gh secret set AUTOSIGN_KEY_PASSWORD      --body '你的密码'
 gh variable set SIGNING_CERT_SHA256      --body 'BC:92:25:AC:...:B6:1C'
 ```
 
-### 第 3 步 · 引用
+### ③ 引用
 
 ```yaml
       - name: Sign with my personal key
@@ -129,7 +135,7 @@ gh variable set SIGNING_CERT_SHA256      --body 'BC:92:25:AC:...:B6:1C'
           key-password: ${{ secrets.AUTOSIGN_KEY_PASSWORD }}
           expected-cert-sha256: ${{ vars.SIGNING_CERT_SHA256 }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: signed-apk
           path: ${{ steps.autosign.outputs.signed-dir }}/*.apk
@@ -143,26 +149,26 @@ gh variable set SIGNING_CERT_SHA256      --body 'BC:92:25:AC:...:B6:1C'
 
 | 场景 | 入口 |
 |---|---|
-| **A. 自己项目**：构建 → 签名 → 发版 | [`examples/build-and-sign.yml`](examples/build-and-sign.yml) |
-| **B. 他人发布**：定时拉取 Release → 重签 → 发到自己仓库 | [`examples/resign-upstream.yml`](examples/resign-upstream.yml) |
-| **C. 本地构建**：`gradlew assembleRelease` 也带个人签名 | `gradle/autosign.init.gradle`（全局注入，零改动） |
-| **D. 存量 APK**：批量重签 / 只校验 | `scripts/sign-local.ps1`、`scripts/sign-apks.sh` |
+| **A. 自己项目** · 构建 → 签名 → 发版 | [`examples/build-and-sign.yml`](examples/build-and-sign.yml) |
+| **B. 他人发布** · 定时拉取 Release → 重签 → 发到自己仓库 | [`examples/resign-upstream.yml`](examples/resign-upstream.yml) |
+| **C. 本地构建** · `gradlew assembleRelease` 也带个人签名 | `gradle/autosign.init.gradle`（全局注入，零改动） |
+| **D. 存量 APK** · 批量重签 / 只校验 | `scripts/sign-local.ps1`、`scripts/sign-apks.sh` |
 
-### A. 自己项目
-
-见 [`examples/build-and-sign.yml`](examples/build-and-sign.yml)。打 tag 时顺带发 Release：
+<details>
+<summary><b>A. 自己项目</b> — 打 tag 时顺带发 Release</summary>
 
 ```yaml
       - name: Publish to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: ${{ steps.autosign.outputs.signed-dir }}/*.apk
 ```
 
-### B. 他人 Release 自动重签
+</details>
 
-见 [`examples/resign-upstream.yml`](examples/resign-upstream.yml)，改两行即可：
+<details>
+<summary><b>B. 他人 Release 自动重签</b> — 改两行即可</summary>
 
 ```yaml
 env:
@@ -172,7 +178,10 @@ env:
 
 > ⚠️ 仅对**你有权修改与分发**的应用这样做。重签他人闭源应用再分发可能违反许可协议。
 
-### C. 本地构建共用同一把钥匙
+</details>
+
+<details>
+<summary><b>C. 本地构建共用同一把钥匙</b></summary>
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-local.ps1
@@ -191,10 +200,10 @@ autosign.signDebug=true    # debug 包也用个人密钥
 
 临时关闭：`AUTOSIGN_DISABLE=1`。
 
-也可以不走全局注入，把 `gradle/signing.gradle` 复制到项目根，在
-`app/build.gradle` 末行 `apply from: "$rootDir/signing.gradle"`。
+</details>
 
-### D. 批量重签
+<details>
+<summary><b>D. 批量重签</b></summary>
 
 ```powershell
 .\scripts\sign-local.ps1 -Path .\download -OutDir .\signed
@@ -205,18 +214,37 @@ autosign.signDebug=true    # debug 包也用个人密钥
 INPUT_APK_PATH=./download INPUT_OUTPUT_DIR=./signed ./scripts/sign-apks.sh
 ```
 
+</details>
+
 ---
 
 ## 工作原理
 
-### 对每个 APK 做什么
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CI as GitHub Actions
+    participant AS as autosign
+    participant SDK as build-tools
+    participant OUT as 产物
 
+    CI->>AS: apk-path + Secrets（环境变量）
+    AS->>AS: Base64 解码 → RUNNER_TEMP/keystore.jks (600)
+    AS->>SDK: zipalign -p -f 4
+    SDK-->>AS: aligned.apk
+    AS->>SDK: apksigner sign（ks-pass env:）
+    SDK-->>AS: 已签名 APK
+    AS->>SDK: apksigner verify --print-certs
+    SDK-->>AS: 证书指纹
+    alt 指纹匹配 expected-cert-sha256
+        AS->>OUT: 保留产物 + SHA256SUMS
+        AS->>CI: outputs + Job Summary
+    else 不匹配或校验失败
+        AS->>OUT: 删除产物
+        AS->>CI: 退出码 1
+    end
+    AS->>AS: if always() 删除临时密钥库
 ```
-zipalign -p -f 4      →  apksigner sign  →  apksigner verify --print-certs  →  SHA256SUMS
-   4 字节对齐             按 minSdk 选方案       校验并回读指纹                 校验清单
-```
-
-对 `.aab` 改用 `jarsigner`（`apksigner` 只处理 APK）。
 
 ### 签名方案如何选择
 
@@ -228,11 +256,9 @@ zipalign -p -f 4      →  apksigner sign  →  apksigner verify --print-certs  
 | 24 – 27 | 不需要 | 必需 | 可选 | v2 自 Android 7.0 引入 |
 | ≥ 28 | 不需要 | 不需要 | 必需 | v3 自 Android 9.0 引入，能力覆盖 v2 |
 
-所以一个 `minSdk=29` 的包，`apksigner verify` 显示 `v1=false / v2=false / v3=true`
-是**正确结果**，不是签名缺失。
+所以 `minSdk=29` 的包显示 `v1=false / v2=false / v3=true` 是**正确结果**，不是签名缺失。
 
-v4 签名被显式关闭（`--v4-signing-enabled false`）——它只服务于增量安装，
-会在产物目录里留下无用的 `.idsig` 文件。
+v4 被显式关闭——它只服务于 `adb install --incremental`，会在产物目录留下无用的 `.idsig`。
 
 ### 刻意的行为
 
@@ -242,13 +268,53 @@ v4 签名被显式关闭（`--v4-signing-enabled false`）——它只服务于�
 | 同名输入**直接报错** | 两个目录下的 `app.apk` 会写到同一路径，静默覆盖是灾难 |
 | 输出目录**自动剪枝** | 指向含历史产物的目录时，不会把上次结果再签一遍 |
 | 密码走 `--ks-pass env:` | 不出现在 `ps` 可见的进程参数里 |
-| 结果写入 **Job Summary** | 不用翻日志就能看到指纹与失败明细 |
+| 结果写入 **Job Summary** | 不翻日志就能看到指纹与失败明细 |
+
+---
+
+## 安全模型
+
+```mermaid
+flowchart TB
+    subgraph T1["✅ 信任"]
+        GH["GitHub 平台<br/>Secrets 存储 · 日志打码"]
+        RUN["托管 Runner 镜像"]
+    end
+    subgraph T2["⚠️ 部分信任"]
+        TH["第三方 Action"]
+        DP["构建依赖"]
+    end
+    subgraph T3["❌ 不信任"]
+        FK["Fork PR"]
+        VS["公开访客"]
+    end
+    T1 --> T2 --> T3
+    style T1 fill:#238636,color:#fff
+    style T2 fill:#9e6a03,color:#fff
+    style T3 fill:#da3633,color:#fff
+```
+
+**这个仓库可以公开，密钥不行。** 要点：
+
+1. **密钥只在 Secrets 里**。运行时解码到 `$RUNNER_TEMP`（600 权限），
+   job 结束由 `if: always()` 删除，runner 本身也是一次性的。
+2. **密码不经过命令行参数**，走 `--ks-pass env:`。
+3. **不要用 `pull_request_target` 触发签名**——那会把 Secrets 暴露给 fork PR。
+4. **建议加 Environment 保护**：Settings → Environments → `release`，
+   勾选 Required reviewers，签名 job 设 `environment: release`。
+5. **别把 keystore 当 artifact 上传**——公开仓库的 artifact 对有读权限的账号可见。
+6. **用 `expected-cert-sha256` 锁死密钥身份**，防止 Secrets 被换掉却无人察觉。
+
+> GitHub Secrets **不是备份**：值存进去就无法读回明文，它能签名但不能恢复。
+
+完整威胁模型（11 项）、可见性矩阵与泄露应急响应见 [**docs/security.md**](docs/security.md)。
 
 ---
 
 ## Action 参考
 
-### 输入
+<details open>
+<summary><b>输入</b></summary>
 
 | 名称 | 必填 | 默认 | 说明 |
 |---|:---:|---|---|
@@ -259,14 +325,15 @@ v4 签名被显式关闭（`--v4-signing-enabled false`）——它只服务于�
 | `key-alias` | ✅ | — | 密钥别名 |
 | `key-password` | | `''` | 留空则复用 `keystore-password` |
 | `output-dir` | | `autosign-out` | 产物目录，相对工作目录 |
-| `build-tools-version` | | `''` | 指定版本；留空自动选最高的可用版本 |
+| `build-tools-version` | | `''` | 指定版本；留空自动选最高可用版本 |
 | `zipalign` | | `true` | 签名前是否对齐 |
 | `fail-on-verify-error` | | `true` | 校验失败是否让步骤失败（产物始终删除） |
 | `expected-cert-sha256` | | `''` | 期望指纹；不符立即中止。带冒号大写也可，会自动归一化 |
 
-⚠️ `keystore-base64` 与 `keystore-path` 至少提供一个。
+</details>
 
-### 输出
+<details>
+<summary><b>输出</b></summary>
 
 | 名称 | 说明 |
 |---|---|
@@ -274,7 +341,10 @@ v4 签名被显式关闭（`--v4-signing-enabled false`）——它只服务于�
 | `cert-sha256` | 实际签名证书的 SHA-256（小写无冒号） |
 | `signed-files` | 已签名文件名，每行一个 |
 
-### 退出语义
+</details>
+
+<details>
+<summary><b>退出语义</b></summary>
 
 | 情况 | 结果 |
 |---|---|
@@ -283,6 +353,8 @@ v4 签名被显式关闭（`--v4-signing-enabled false`）——它只服务于�
 | `expected-cert-sha256` 不匹配 | 立即中止，删除已产出文件 |
 | 输入无匹配文件 | 退出码 1 |
 | 同名文件冲突 | 该文件计为失败 |
+
+</details>
 
 ---
 
@@ -308,20 +380,17 @@ v4 签名被显式关闭（`--v4-signing-enabled false`）——它只服务于�
 .\scripts\backup-keys.ps1 -Encrypt -GeneratePassphrase
 ```
 
-流程：
-
-1. 用配置里的密码校验 keystore 可读，读取证书指纹
-2. 导出 `personal.crt`（不含私钥，可公开）
-3. 打包 `.android-keys`（keystore + 密码配置）+ 恢复说明
-4. **回读验证**：解包 → 重新 `keytool -list` → 比对指纹
-5. **AES-256 加密**：`AES-256-CBC + HMAC-SHA256`，密钥由 `PBKDF2-SHA256`（600000 轮）派生
-6. **加密包回读**：解密 → 与原始 zip 比对 SHA-256 → 通过后才删除明文包
-7. 口令写入独立文件，与加密包**分开存放**
-
-恢复用独立脚本（不依赖备份脚本本身）：
-
-```powershell
-.\scripts\decrypt-keys.ps1 -File 个人Android签名密钥备份-20261205-193702.zip.enc
+```mermaid
+flowchart LR
+    A["keystore + 密码配置"] --> B["打包 zip"]
+    B --> C{"解包回读<br/>比对指纹"}
+    C -- "一致" --> D["AES-256 加密"]
+    C -- "不一致" --> X["中止，不留备份"]
+    D --> E{"解密回读<br/>比对 SHA-256"}
+    E -- "一致" --> F["删除明文 zip<br/>保留 .enc"]
+    E -- "不一致" --> X
+    style F fill:#238636,color:#fff
+    style X fill:#da3633,color:#fff
 ```
 
 加密格式：
@@ -330,7 +399,14 @@ v4 签名被显式关闭（`--v4-signing-enabled false`）——它只服务于�
 "AUTOSIGN1"(9) | salt(16) | iterations(4,LE) | iv(16) | ciphertext | HMAC-SHA256(32)
 ```
 
+AES-256-CBC + HMAC-SHA256，密钥由 PBKDF2-SHA256（600000 轮）派生。
 先验 HMAC 再解密，口令错误会明确报错，不会解出垃圾数据。
+
+恢复用独立脚本（不依赖备份脚本本身）：
+
+```powershell
+.\scripts\decrypt-keys.ps1 -File 个人Android签名密钥备份-20261205-193702.zip.enc
+```
 
 ### 存放建议
 
@@ -344,23 +420,17 @@ v4 签名被显式关闭（`--v4-signing-enabled false`）——它只服务于�
 
 ---
 
-## 安全模型
+## 方案对比
 
-> 完整威胁模型与应急响应见 [`docs/security.md`](docs/security.md)。
-
-**这个仓库可以公开，密钥不行。** 要点：
-
-1. **密钥只在 Secrets 里**。运行时解码到 `$RUNNER_TEMP`（权限 600），
-   job 结束由 `if: always()` 步骤删除，runner 本身也是一次性的。
-2. **密码不经过命令行参数**，走 `--ks-pass env:`。
-3. **不要用 `pull_request_target` 触发签名**——那会把 Secrets 暴露给 fork PR。
-   用 `pull_request`，fork PR 默认拿不到任何 Secret。
-4. **建议加 Environment 保护**：Settings → Environments → 新建 `release`，
-   勾选 Required reviewers，签名 job 设 `environment: release`。
-5. **别把 keystore 当 artifact 上传**——公开仓库的 artifact 对任何有读权限的账号可见。
-6. **用 `expected-cert-sha256` 锁死密钥身份**，防止 Secrets 被换掉却无人察觉。
-
-GitHub Secrets **不是备份**：值存进去就无法读回明文，它能签名但不能恢复。
+| | 手写脚本 | 第三方签名服务 | Play App Signing | **autosign** |
+|---|:---:|:---:|:---:|:---:|
+| 密钥归属 | 自己 | **服务方** | **Google** | 自己 |
+| 外部依赖 | 无 | 有 | 有 | 无 |
+| 服务不可用时可发版 | ✅ | ❌ | — | ✅ |
+| 内置校验 | 需自己写 | 视服务 | — | ✅ |
+| 指纹强制校验 | 需自己写 | 少见 | — | ✅ |
+| 适合自建分发 | ✅ | ✅ | ❌ | ✅ |
+| 换钥匙后老用户 | 需重装 | 需重装 | 无感 | 需重装 |
 
 ---
 
@@ -368,17 +438,11 @@ GitHub Secrets **不是备份**：值存进去就无法读回明文，它能签�
 
 | 标签 | 语义 |
 |---|---|
-| `v1` | 浮动主版本标签，指向最新的 1.x 兼容版本。生产引用用这个 |
-| `v1.0.0` | 不可变版本标签，用于审计与复现 |
+| `v1` | 浮动主版本标签，指向最新 1.x 兼容版本。生产引用用这个 |
+| `v1.1.1` | 不可变版本标签，用于审计与复现 |
 
-引用 `@v1` 会随主版本更新自动获得修复。需要完全可复现时改用 `@v1.0.0`。
-
-改动 Action 后需同步移动浮动标签：
-
-```bash
-git tag -f -a v1 -m "v1: 指向最新 1.x"
-git push -f origin v1
-```
+标签有独立规则：`refs/tags/v*.*.*` 禁止删除与更新，`v1` 允许强推以跟随最新版本。
+需要完全可复现时改用 `@v1.1.1`。
 
 ---
 
@@ -388,10 +452,10 @@ git push -f origin v1
 |---|---|
 | Runner | `ubuntu-latest` / `macos-latest`（预装 Android SDK） |
 | JDK | 17+（Action 内部会 setup temurin 17） |
-| build-tools | 自动选择最高的可用版本；缺失时用 `sdkmanager` 兜底安装 |
+| build-tools | 自动选最高可用版本；缺失时用 `sdkmanager` 兜底安装 |
 | 本地脚本 | Windows PowerShell 5.1+ / PowerShell 7；`sign-apks.sh` 需 bash 4+ |
 
-不支持 Windows runner（`apksigner`/`zipalign` 的路径与执行语义差异未覆盖）。
+不支持 Windows runner（`apksigner` / `zipalign` 的路径与执行语义差异未覆盖）。
 
 ---
 
@@ -414,10 +478,8 @@ autosign/
 │   ├── autosign.init.gradle        # 全局 Gradle 注入
 │   └── signing.gradle              # 项目内显式引用
 ├── examples/                       # 示例，不参与本仓库 CI
-│   ├── build-and-sign.yml
-│   └── resign-upstream.yml
 └── .github/workflows/
-    ├── self-test.yml               # 自测：造 APK → 签名 → 校验指纹
+    ├── self-test.yml               # 自测：造 APK → 签名 → 校验指纹 → 负向测试
     └── lint-workflows.yml          # actionlint 守护 workflow 语法
 ```
 
@@ -425,24 +487,19 @@ autosign/
 
 ## 设计取舍
 
-**为什么是复合 Action 而不是 reusable workflow？**
-复合 Action 可以插进任意 job 的任意位置，与调用方已有的构建、测试、发布流程共存；
-reusable workflow 会接管整个 job，反而降低复用性。
-
-**为什么不用 `android-actions/setup-android`？**
-它执行的 `sdkmanager "tools"` 在新版 SDK 仓库中已不存在，实测必然失败。
-runner 镜像本就预装 SDK，本项目只校验 `ANDROID_HOME`，缺失时才用 `sdkmanager` 兜底。
-
-**为什么签名放在构建之后，而不是 Gradle `signingConfig`？**
-构建与签名解耦后，密钥不需要出现在构建环境的任何配置里，
-也不需要为每个项目改 `build.gradle`。代价是产物多一次拷贝。
-
-**为什么不支持 split APK 的 `.apks` 归档？**
-`.apks` 是 bundletool 容器而非 APK，需要引入 `bundletool` 与「输出 universal 还是多 split」
-的产品决策。当前直接报错并给出指引，避免静默产出不可安装的包。
+| 决策 | 理由 |
+|---|---|
+| 复合 Action 而非 reusable workflow | 可插进任意 job 的任意位置，与调用方已有流程共存 |
+| 不用 `android-actions/setup-android` | 它执行的 `sdkmanager "tools"` 在新版 SDK 仓库中已不存在，实测必然失败 |
+| 签名放在构建之后而非 `signingConfig` | 密钥不进构建环境，也不用为每个项目改 `build.gradle` |
+| 不支持 `.apks` 归档 | 需要 bundletool 与「universal 还是多 split」的产品决策；当前直接报错并给出指引 |
 
 ---
 
-## 许可
+<div align="center">
 
-MIT，见 [LICENSE](LICENSE)。
+**[MIT License](LICENSE)** · 文档：[架构](docs/architecture.md) · [安全](docs/security.md) · [排障](docs/troubleshooting.md) · [变更](CHANGELOG.md)
+
+<sub>签名密钥是你应用的身份证 —— 请像对待身份证一样对待它。</sub>
+
+</div>
