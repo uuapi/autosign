@@ -25,7 +25,7 @@ jobs:
   actionlint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # -shellcheck= 关闭 shellcheck 集成，只校验 workflow 结构本身
       # （run: 里的 bash 由 scripts/sign-apks.sh 的 bash -n 单独把关）
