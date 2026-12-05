@@ -78,6 +78,19 @@ INPUT_OUTPUT_DIR=/tmp/out \
 - `run:` 里的多行 heredoc 正文必须与块标量同缩进，否则会提前结束块标量
 - 不要依赖 `jq`（ubuntu runner 镜像已移除预装）
 
+## 依赖维护
+
+`.github/workflows/` 与 `action.yml` 里的 Action 版本由 Dependabot 自动提 PR
+（配置见 `.github/dependabot.yml`）。
+
+⚠️ **`examples/*.yml` 不在 Dependabot 的扫描范围内。** Dependabot 的
+`github-actions` 生态只扫描 `<directory>/.github/workflows/`，而 `examples/`
+不是工作流目录——给 `directory` 填 `/examples` 也是无效配置，它只会去找
+`examples/.github/workflows/`。
+
+所以 examples 里的 Action 版本需要**手工同步**：每次合并 Dependabot PR 后，
+顺手把 examples 里的版本号改成一致，避免示例教用户使用旧版本。
+
 ## 提交信息
 
 采用 Conventional Commits：
