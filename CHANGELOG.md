@@ -2,6 +2,28 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] — 2026-12-05
+
+文档体系与工程化完善，无破坏性改动。
+
+### 新增
+
+- `docs/architecture.md`：组件划分、端到端数据流、密钥注入路径、工具链解析、
+  签名方案选择、幂等性与边界处理、输出契约、失败模式设计
+- `docs/security.md`：资产清单、信任边界、**可见性矩阵**、威胁模型（11 项）、
+  密钥生命周期、已知限制、泄露应急响应
+- `docs/troubleshooting.md`：按症状组织的排障手册，含真实错误信息与验证命令
+- `SECURITY.md`：漏洞报告流程、响应时限、范围界定
+- `CONTRIBUTING.md`：本地验证步骤、编码约定、提交规范、PR 检查清单
+- `.github/ISSUE_TEMPLATE/`、`PULL_REQUEST_TEMPLATE.md`、`dependabot.yml`、`.editorconfig`
+
+### 改进
+
+- README 重写：增加「它解决什么问题」「工作原理」「版本与标签策略」「设计取舍」等章节，
+  并给出签名方案与 `minSdkVersion` 的对应关系（解释 `v1=false / v2=false` 是正常结果）
+- 自测新增**负向测试**：验证 `expected-cert-sha256` 不匹配时步骤确实失败且不残留产物
+  —— 这是项目的核心承诺，此前无 CI 覆盖
+
 ## [1.0.0] — 2026-12-05
 
 首个可用版本。

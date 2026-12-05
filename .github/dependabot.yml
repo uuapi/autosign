@@ -1,0 +1,14 @@
+version: 2
+
+updates:
+  # 保持 workflow 与 action.yml 里的 Action 依赖为最新补丁版本
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+    labels:
+      - "dependencies"

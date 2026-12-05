@@ -118,3 +118,36 @@ jobs:
         with:
           name: signed-apk
           path: ${{ steps.autosign.outputs.signed-dir }}/*.apk
+
+      # ---------------------------------------------------------------
+      # 负向测试：核心承诺是「指纹不符必须失败且不留产物」，
+      # 这条闸门不验证等于没有。
+      # ---------------------------------------------------------------
+      - name: Negative test — wrong expected-cert-sha256
+        id: wrongfp
+        continue-on-error: true
+        uses: ./
+        with:
+          apk-path: fixtures/unsigned.apk
+          keystore-base64: ${{ steps.ks.outputs.b64 }}
+          keystore-password: testpass123
+          key-alias: testkey
+          key-password: testpass123
+          expected-cert-sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+          output-dir: autosign-negative
+
+      - name: Assert the fingerprint guard failed and left nothing behind
+        run: |
+          set -euo pipefail
+          OUTCOME="${{ steps.wrongfp.outcome }}"
+          echo "wrongfp outcome = $OUTCOME"
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "::error::expected-cert-sha256 不匹配时本应失败，实际为 $OUTCOME"
+            exit 1
+          fi
+          if [ -d autosign-negative ] && [ -n "$(ls -A autosign-negative)" ]; then
+            echo "::error::指纹不符时不应残留产物："
+            ls -l autosign-negative
+            exit 1
+          fi
+          echo "指纹闸门工作正常，且未残留产物"

@@ -1,0 +1,96 @@
+name: Bug 报告
+description: 签名失败、校验异常、产物不可安装
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **提问前请先看 [排障手册](https://github.com/uuapi/autosign/blob/main/docs/troubleshooting.md)**，
+        多数问题已有答案。
+
+        ⚠️ **不要粘贴** keystore 内容、Base64、口令或任何 Secret 值。
+        证书 SHA-256 指纹是公开信息，可以贴。
+
+  - type: input
+    id: version
+    attributes:
+      label: 使用的版本
+      description: 标签（v1 / v1.0.0）或 commit hash
+      placeholder: v1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scene
+    attributes:
+      label: 使用场景
+      options:
+        - 自己项目构建后签名（Action）
+        - 重签他人的 Release
+        - 本地 gradlew 构建
+        - 批量重签已有 APK
+        - 备份 / 恢复密钥
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runner
+    attributes:
+      label: 运行环境
+      options:
+        - GitHub 托管 runner（ubuntu-latest）
+        - GitHub 托管 runner（macos-latest）
+        - 自托管 runner
+        - 本地 Windows
+        - 本地 Linux / macOS
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 实际发生了什么
+      description: 错误信息原文。Action 的报错通常以 `::error::` 或 `[XX]` 开头
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你期望的结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 最小可复现的 workflow 片段（记得用 `***` 替换真实 Secret 引用）
+      render: yaml
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断信息
+      description: |
+        以下命令的输出（去掉任何密钥内容）：
+        ```
+        java -version
+        echo $ANDROID_HOME
+        apksigner verify --print-certs --verbose your.apk
+        keytool -list -v -keystore personal.keystore -alias personal | grep SHA256
+        ```
+      render: shell
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我已在排障手册中查找过
+          required: true
+        - label: 我确认以上内容不含任何密钥或 Secret 值
+          required: true

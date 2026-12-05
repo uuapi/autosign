@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题
+    url: https://github.com/uuapi/autosign/security/advisories/new
+    about: 请勿用公开 issue 报告安全漏洞，见 SECURITY.md
+  - name: 排障手册
+    url: https://github.com/uuapi/autosign/blob/main/docs/troubleshooting.md
+    about: 安装失败、签名不一致、Action 报错等问题先看这里
+  - name: 架构与实现
+    url: https://github.com/uuapi/autosign/blob/main/docs/architecture.md
+    about: 想了解内部实现或准备改动代码
