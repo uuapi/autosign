@@ -1,0 +1,56 @@
+name: Build and sign release APK
+
+# 示例：自己的 Android 项目 —— 构建产物用个人密钥签名后上传。
+# 复制到你的 APK 项目里即可（签名 Action 引用 uuapi/autosign@v1）。
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build release (unsigned)
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Sign with my personal key
+        id: autosign
+        uses: uuapi/autosign@v1
+        with:
+          apk-path: app/build/outputs/apk/release/*.apk
+          keystore-base64: ${{ secrets.AUTOSIGN_KEYSTORE_BASE64 }}
+          keystore-password: ${{ secrets.AUTOSIGN_KEYSTORE_PASSWORD }}
+          key-alias: ${{ secrets.AUTOSIGN_KEY_ALIAS }}
+          key-password: ${{ secrets.AUTOSIGN_KEY_PASSWORD }}
+
+      - name: Show signature fingerprint
+        run: |
+          echo "cert SHA-256: ${{ steps.autosign.outputs.cert-sha256 }}"
+          ls -l "${{ steps.autosign.outputs.signed-dir }}"
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-apk
+          path: ${{ steps.autosign.outputs.signed-dir }}/*.apk
+
+      # 打 tag 时顺便发 Release
+      - name: Publish to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.autosign.outputs.signed-dir }}/*.apk

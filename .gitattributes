@@ -1,0 +1,17 @@
+# 统一换行符，避免 Windows 检出把 shell 脚本变成 CRLF 而在 Linux CI 上失败
+* text=auto
+
+*.sh        text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.gradle    text eol=lf
+*.md        text eol=lf
+
+*.ps1       text eol=crlf
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+
+*.png       binary
+*.jar       binary
+*.jks       binary
+*.keystore  binary

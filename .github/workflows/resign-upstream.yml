@@ -1,0 +1,100 @@
+name: Re-sign upstream release
+
+# 示例：别人的项目在 GitHub 发版，你定时把最新 release 的 APK 拉下来，
+# 用个人密钥重签，再发布到你自己的 Release。
+#
+# 改两个地方即可：UPSTREAM_REPO、UPSTREAM_ASSET_GLOB。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '上游 tag；留空表示取最新 release'
+        required: false
+        default: ''
+  schedule:
+    - cron: '0 3 * * *'   # 每天 UTC 03:00
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_REPO: 'owner/repo'          # ← 改成上游仓库
+  UPSTREAM_ASSET_GLOB: '*.apk'         # ← 上游 asset 文件名模式
+
+concurrency:
+  group: resign-upstream
+  cancel-in-progress: false
+
+jobs:
+  resign:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve upstream tag
+        id: up
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "${TAG_INPUT:-}" ]; then
+            TAG="$TAG_INPUT"
+          else
+            TAG="$(gh release view --repo "$UPSTREAM_REPO" --json tagName -q .tagName)"
+          fi
+          [ -n "$TAG" ] || { echo "::error::无法确定上游 tag"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "上游 tag: $TAG"
+
+      - name: Download upstream assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p upstream
+          gh release download "${{ steps.up.outputs.tag }}" \
+            --repo "$UPSTREAM_REPO" \
+            --pattern "$UPSTREAM_ASSET_GLOB" \
+            --dir upstream
+          ls -l upstream
+
+      - name: Sign with my personal key
+        id: autosign
+        uses: uuapi/autosign@v1
+        with:
+          apk-path: upstream
+          keystore-base64: ${{ secrets.AUTOSIGN_KEYSTORE_BASE64 }}
+          keystore-password: ${{ secrets.AUTOSIGN_KEYSTORE_PASSWORD }}
+          key-alias: ${{ secrets.AUTOSIGN_KEY_ALIAS }}
+          key-password: ${{ secrets.AUTOSIGN_KEY_PASSWORD }}
+
+      - name: Publish signed release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UP_TAG: ${{ steps.up.outputs.tag }}
+          DIR: ${{ steps.autosign.outputs.signed-dir }}
+          SHA: ${{ steps.autosign.outputs.cert-sha256 }}
+        run: |
+          set -euo pipefail
+          NEW_TAG="autosign-${UP_TAG}-$(date -u +%Y%m%d)"
+          NOTES="$RUNNER_TEMP/release-notes.md"
+
+          {
+            echo "由 apk-autosign 使用个人密钥重签自 \`${UPSTREAM_REPO}\` @ \`${UP_TAG}\`。"
+            echo
+            echo "签名证书 SHA-256：\`${SHA}\`"
+            echo
+            echo "> 签名与原版不同，安装前必须先卸载原应用。"
+          } > "$NOTES"
+
+          if gh release view "$NEW_TAG" >/dev/null 2>&1; then
+            echo "Release $NEW_TAG 已存在，覆盖上传"
+            gh release upload "$NEW_TAG" "$DIR"/*.apk --clobber
+          else
+            gh release create "$NEW_TAG" \
+              --title "Signed ${UP_TAG}" \
+              --notes-file "$NOTES" \
+              "$DIR"/*.apk
+          fi
+
+          echo "已发布：$NEW_TAG"

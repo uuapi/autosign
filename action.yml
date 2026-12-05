@@ -1,0 +1,175 @@
+name: 'APK Autosign'
+description: '用你的个人密钥库为 APK / AAB 自动签名：zipalign + apksigner + 证书校验'
+author: 'apk-autosign'
+
+branding:
+  icon: 'shield'
+  color: 'green'
+
+# ============================================================================
+#  用法（在任意 workflow 的 job 里加一步即可）：
+#
+#    - uses: uuapi/autosign@v1
+#      with:
+#        apk-path: app/build/outputs/apk/release/*.apk
+#        keystore-base64: ${{ secrets.AUTOSIGN_KEYSTORE_BASE64 }}
+#        keystore-password: ${{ secrets.AUTOSIGN_KEYSTORE_PASSWORD }}
+#        key-alias: ${{ secrets.AUTOSIGN_KEY_ALIAS }}
+#        key-password: ${{ secrets.AUTOSIGN_KEY_PASSWORD }}
+# ============================================================================
+
+inputs:
+  apk-path:
+    description: '待签名的 APK 文件、目录或 glob 表达式（相对工作目录）'
+    required: true
+
+  keystore-base64:
+    description: '密钥库文件的 Base64 内容。与 keystore-path 二选一，推荐放在 Secrets 里'
+    required: false
+    default: ''
+
+  keystore-path:
+    description: '已存在于 runner 上的密钥库路径。与 keystore-base64 二选一'
+    required: false
+    default: ''
+
+  keystore-password:
+    description: '密钥库密码'
+    required: true
+
+  key-alias:
+    description: '密钥别名'
+    required: true
+
+  key-password:
+    description: '密钥密码；留空表示与 keystore-password 相同'
+    required: false
+    default: ''
+
+  output-dir:
+    description: '签名产物输出目录'
+    required: false
+    default: 'autosign-out'
+
+  build-tools-version:
+    description: '指定 Android build-tools 版本；留空则自动选用最新可用版本'
+    required: false
+    default: ''
+
+  zipalign:
+    description: '签名前是否执行 zipalign（true/false）'
+    required: false
+    default: 'true'
+
+  fail-on-verify-error:
+    description: '签名后校验失败时是否让步骤失败（true/false）'
+    required: false
+    default: 'true'
+
+outputs:
+  signed-dir:
+    description: '签名产物所在目录'
+    value: ${{ steps.sign.outputs.signed-dir }}
+  cert-sha256:
+    description: '签名证书的 SHA-256 指纹（用于核对是否为同一把钥匙）'
+    value: ${{ steps.sign.outputs.cert-sha256 }}
+  signed-files:
+    description: '已签名文件名列表，每行一个'
+    value: ${{ steps.sign.outputs.signed-files }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up JDK
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+
+    - name: Set up Android SDK
+      uses: android-actions/setup-android@v3
+
+    - name: Ensure build-tools
+      shell: bash
+      env:
+        WANT: ${{ inputs.build-tools-version }}
+      run: |
+        set -euo pipefail
+        SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+        if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+          echo "::error::找不到 Android SDK（ANDROID_HOME 未设置）"
+          exit 1
+        fi
+
+        if [ -n "$WANT" ] && [ -x "$SDK/build-tools/$WANT/apksigner" ]; then
+          echo "build-tools $WANT 已就绪"
+          exit 0
+        fi
+
+        if ls "$SDK"/build-tools/*/apksigner >/dev/null 2>&1; then
+          echo "runner 已自带可用 build-tools："
+          ls -d "$SDK"/build-tools/*/ | sed 's#.*/build-tools/##; s#/$##'
+          exit 0
+        fi
+
+        VER="${WANT:-35.0.0}"
+        echo "安装 build-tools;$VER ..."
+        yes | sdkmanager --licenses >/dev/null 2>&1 || true
+        sdkmanager "build-tools;$VER"
+
+    - name: Prepare keystore
+      shell: bash
+      env:
+        KS_B64: ${{ inputs.keystore-base64 }}
+        KS_PATH: ${{ inputs.keystore-path }}
+      run: |
+        set -euo pipefail
+        if [ -n "$KS_PATH" ]; then
+          if [ ! -f "$KS_PATH" ]; then
+            echo "::error::keystore-path 指向的文件不存在：$KS_PATH"
+            exit 1
+          fi
+          echo "使用已有密钥库：$KS_PATH"
+          exit 0
+        fi
+
+        if [ -z "$KS_B64" ]; then
+          echo "::error::必须提供 keystore-base64 或 keystore-path 之一"
+          exit 1
+        fi
+
+        DEST="$RUNNER_TEMP/autosign/keystore.jks"
+        mkdir -p "$(dirname "$DEST")"
+        printf '%s' "$KS_B64" | base64 -d > "$DEST"
+        chmod 600 "$DEST"
+
+        if [ ! -s "$DEST" ]; then
+          echo "::error::密钥库解码后为空，请检查 Base64 是否正确"
+          exit 1
+        fi
+        echo "密钥库已解码到临时目录（$(wc -c < "$DEST") 字节）"
+
+    - name: Sign
+      id: sign
+      shell: bash
+      env:
+        INPUT_APK_PATH: ${{ inputs.apk-path }}
+        INPUT_KEYSTORE_PATH: ${{ inputs.keystore-path != '' && inputs.keystore-path || format('{0}/autosign/keystore.jks', runner.temp) }}
+        INPUT_KEYSTORE_PASSWORD: ${{ inputs.keystore-password }}
+        INPUT_KEY_ALIAS: ${{ inputs.key-alias }}
+        INPUT_KEY_PASSWORD: ${{ inputs.key-password }}
+        INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        INPUT_BUILD_TOOLS_VERSION: ${{ inputs.build-tools-version }}
+        INPUT_ZIPALIGN: ${{ inputs.zipalign }}
+        INPUT_FAIL_ON_VERIFY_ERROR: ${{ inputs.fail-on-verify-error }}
+      run: |
+        set -euo pipefail
+        bash "${{ github.action_path }}/scripts/sign-apks.sh"
+
+    - name: Clean up keystore
+      if: always()
+      shell: bash
+      run: |
+        set -euo pipefail
+        rm -rf "$RUNNER_TEMP/autosign" || true
+        echo "临时密钥库已清除"

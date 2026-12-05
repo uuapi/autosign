@@ -1,0 +1,123 @@
+// ============================================================================
+//  autosign.init.gradle
+//  安装位置: ~/.gradle/init.d/autosign.init.gradle
+//
+//  作用：Gradle 启动时自动加载本脚本，为本机所有 Android 应用模块注入
+//        个人签名配置（signingConfigs.personal），并默认用于 release 构建。
+//        项目本身无需任何修改，Groovy DSL / Kotlin DSL 均生效。
+//
+//  配置来源（优先级由低到高）：
+//        1. ~/.android-keys/autosign.properties   （setup.ps1 生成）
+//        2. <项目根>/autosign.properties          （可选，项目级覆盖）
+//
+//  可用键：
+//        autosign.enabled          true/false   总开关
+//        autosign.storeFile        密钥库绝对路径
+//        autosign.storePassword    密钥库密码
+//        autosign.keyAlias         别名
+//        autosign.keyPassword      密钥密码
+//        autosign.overrideRelease  true  覆盖 release 的 signingConfig
+//        autosign.signDebug        true  同时用个人密钥签 debug 包
+//        autosign.configName       注入的 signingConfig 名称，默认 personal
+//
+//  临时关闭：设置环境变量 AUTOSIGN_DISABLE=1
+// ============================================================================
+
+import java.util.Properties
+
+def userHome  = System.getProperty('user.home')
+def keysDir   = new File(userHome, '.android-keys')
+def globalCfg = new File(keysDir, 'autosign.properties')
+
+def envDisabled = System.getenv('AUTOSIGN_DISABLE')
+def globallyOff = envDisabled != null && envDisabled.trim() in ['1', 'true', 'yes']
+
+// 每个构建只提示一次，避免多模块刷屏
+def warned = [:] as java.util.concurrent.ConcurrentHashMap
+
+def loadConfig = { File projectRoot ->
+    def p = new Properties()
+    if (globalCfg.isFile()) {
+        globalCfg.withInputStream { p.load(it) }
+    }
+    if (projectRoot != null) {
+        def local = new File(projectRoot, 'autosign.properties')
+        if (local.isFile()) {
+            local.withInputStream { p.load(it) }
+        }
+    }
+    return p
+}
+
+def flag = { Properties p, String key, String defVal ->
+    p.getProperty(key, defVal).trim().equalsIgnoreCase('true')
+}
+
+allprojects { proj ->
+
+    // 只处理产出 APK 的应用模块；library 模块不需要签名
+    proj.pluginManager.withPlugin('com.android.application') {
+
+        if (globallyOff) {
+            return
+        }
+
+        Properties cfg
+        try {
+            cfg = loadConfig(proj.rootProject.projectDir)
+        } catch (Exception e) {
+            proj.logger.warn("[autosign] 读取配置失败，跳过: ${e.message}")
+            return
+        }
+
+        if (!flag(cfg, 'autosign.enabled', 'true')) {
+            return
+        }
+
+        def storePath = cfg.getProperty('autosign.storeFile',
+                new File(keysDir, 'personal.keystore').absolutePath)
+        def storeFile = new File(storePath)
+        def storePass = cfg.getProperty('autosign.storePassword')
+        def keyAlias  = cfg.getProperty('autosign.keyAlias', 'personal')
+        def keyPass   = cfg.getProperty('autosign.keyPassword')
+        def cfgName   = cfg.getProperty('autosign.configName', 'personal')
+
+        def ready = storeFile.isFile() && storePass && keyAlias && keyPass
+
+        if (!ready) {
+            def k = 'missing'
+            if (warned.putIfAbsent(k, Boolean.TRUE) == null) {
+                proj.logger.warn("[autosign] 密钥库不可用，本次构建使用项目原签名配置。")
+                proj.logger.warn("[autosign]   期望路径: ${storePath}")
+                proj.logger.warn("[autosign]   修复方式: 运行 autosign\\setup.ps1")
+            }
+            return
+        }
+
+        try {
+            def androidExt = proj.extensions.getByName('android')
+
+            // 1) 注入签名配置
+            def signingConfig = androidExt.signingConfigs.maybeCreate(cfgName)
+            signingConfig.storeFile     = storeFile
+            signingConfig.storePassword = storePass
+            signingConfig.keyAlias      = keyAlias
+            signingConfig.keyPassword   = keyPass
+
+            // 2) 默认用于 release（项目后续若显式设置 signingConfig，则以项目为准）
+            if (flag(cfg, 'autosign.overrideRelease', 'true')) {
+                androidExt.buildTypes.release.signingConfig = signingConfig
+            }
+
+            // 3) 可选：debug 也用同一密钥
+            if (flag(cfg, 'autosign.signDebug', 'false')) {
+                androidExt.buildTypes.debug.signingConfig = signingConfig
+            }
+
+            proj.logger.lifecycle("[autosign] 已为 ${proj.path} 注入个人签名 (alias=${keyAlias})")
+
+        } catch (Exception e) {
+            proj.logger.warn("[autosign] 注入签名失败: ${e.class.simpleName}: ${e.message}")
+        }
+    }
+}

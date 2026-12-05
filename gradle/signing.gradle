@@ -1,0 +1,63 @@
+// ============================================================================
+//  signing.gradle —— 项目内模式（可选）
+//
+//  不想用全局 init 脚本时，把本文件复制到项目根目录，然后在 app/build.gradle
+//  的【最后一行】加上：
+//
+//      apply from: "$rootDir/signing.gradle"
+//
+//  Kotlin DSL (build.gradle.kts) 中写法：
+//
+//      apply(from = "$rootDir/signing.gradle")
+//
+//  仍复用 ~/.android-keys/autosign.properties 中的密钥与密码，
+//  因此密钥库不会被提交进仓库。
+// ============================================================================
+
+import java.util.Properties
+
+def keysDir   = new File(System.getProperty('user.home'), '.android-keys')
+def propsFile = new File(keysDir, 'autosign.properties')
+
+def cfg = new Properties()
+if (propsFile.isFile()) {
+    propsFile.withInputStream { cfg.load(it) }
+} else {
+    throw new GradleException(
+        "autosign: 找不到 ${propsFile}\n" +
+        "          请先运行 autosign\\setup.ps1 完成初始化。")
+}
+
+def storePath = cfg.getProperty('autosign.storeFile',
+        new File(keysDir, 'personal.keystore').absolutePath)
+def storeFile = new File(storePath)
+def storePass = cfg.getProperty('autosign.storePassword')
+def keyAlias  = cfg.getProperty('autosign.keyAlias', 'personal')
+def keyPass   = cfg.getProperty('autosign.keyPassword')
+def cfgName   = cfg.getProperty('autosign.configName', 'personal')
+
+if (!storeFile.isFile()) {
+    throw new GradleException("autosign: 密钥库不存在 -> ${storeFile}")
+}
+if (!storePass || !keyAlias || !keyPass) {
+    throw new GradleException("autosign: 配置缺少 storePassword / keyAlias / keyPassword")
+}
+
+def androidExt = android
+
+androidExt.signingConfigs.maybeCreate(cfgName).with {
+    storeFile     = storeFile
+    storePassword = storePass
+    keyAlias      = keyAlias
+    keyPassword   = keyPass
+}
+
+def signingConfig = androidExt.signingConfigs.getByName(cfgName)
+
+androidExt.buildTypes.release.signingConfig = signingConfig
+
+if (cfg.getProperty('autosign.signDebug', 'false').trim().equalsIgnoreCase('true')) {
+    androidExt.buildTypes.debug.signingConfig = signingConfig
+}
+
+logger.lifecycle("[autosign] signing.gradle 已应用 (alias=${keyAlias})")

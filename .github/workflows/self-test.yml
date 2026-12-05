@@ -1,0 +1,96 @@
+name: Self test
+
+# 本仓库自测：造一个真实的最小 APK + 一次性密钥库，跑一遍 action，再校验产物。
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Build a throwaway APK with aapt2
+        run: |
+          set -euo pipefail
+          mkdir -p fixtures
+          cat > fixtures/AndroidManifest.xml <<'MANIFEST'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.example.autosigntest">
+            <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+            <application android:label="autosign-test" />
+          </manifest>
+          MANIFEST
+
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          JAR="$(ls -d "$ANDROID_HOME"/platforms/*/android.jar | sort -V | tail -n 1)"
+          echo "build-tools: $BT"
+          echo "platform jar: $JAR"
+
+          "$BT/aapt2" link -o fixtures/unsigned.apk \
+            --manifest fixtures/AndroidManifest.xml \
+            -I "$JAR" \
+            --min-sdk-version 21 --target-sdk-version 34
+          ls -l fixtures/unsigned.apk
+
+      - name: Create a throwaway keystore
+        id: ks
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/test.jks" -storetype PKCS12 \
+            -alias testkey -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=Autosign Self Test, O=Test, C=CN" \
+            -storepass testpass123 -keypass testpass123
+          echo "b64=$(base64 -w0 "$RUNNER_TEMP/test.jks")" >> "$GITHUB_OUTPUT"
+
+      - name: Run apk-autosign
+        id: autosign
+        uses: ./
+        with:
+          apk-path: fixtures/unsigned.apk
+          keystore-base64: ${{ steps.ks.outputs.b64 }}
+          keystore-password: testpass123
+          key-alias: testkey
+          key-password: testpass123
+
+      - name: Assert the output is really signed
+        run: |
+          set -euo pipefail
+          DIR="${{ steps.autosign.outputs.signed-dir }}"
+          echo "signed-dir = $DIR"
+          ls -l "$DIR"
+
+          test -f "$DIR/unsigned.apk" || { echo "::error::没有产出签名文件"; exit 1; }
+
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          "$BT/apksigner" verify --print-certs --verbose "$DIR/unsigned.apk"
+
+          echo "action 报告证书指纹: ${{ steps.autosign.outputs.cert-sha256 }}"
+
+          # 指纹必须和实际产物一致
+          ACTUAL="$("$BT/apksigner" verify --print-certs "$DIR/unsigned.apk" \
+                    | sed -n 's/.*SHA-256 digest: *//p' | head -n 1)"
+          REPORTED="${{ steps.autosign.outputs.cert-sha256 }}"
+          if [ "$ACTUAL" != "$REPORTED" ]; then
+            echo "::error::指纹不一致: actual=$ACTUAL reported=$REPORTED"
+            exit 1
+          fi
+          echo "指纹一致：$ACTUAL"
+
+      - name: Upload signed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-apk
+          path: ${{ steps.autosign.outputs.signed-dir }}/*.apk

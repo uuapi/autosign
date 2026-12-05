@@ -1,0 +1,28 @@
+# 本地/CI 中产生的密钥与产物，绝不入库
+*.jks
+*.keystore
+*.p12
+autosign.properties
+.android-keys/
+
+# 签名输出
+autosign-out/
+signed/
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+!fixtures/**/*.apk
+
+# 测试临时目录
+.test-home/
+_scratch/
+
+# IDE / 系统
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
