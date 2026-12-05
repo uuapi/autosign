@@ -91,6 +91,41 @@ INPUT_OUTPUT_DIR=/tmp/out \
 所以 examples 里的 Action 版本需要**手工同步**：每次合并 Dependabot PR 后，
 顺手把 examples 里的版本号改成一致，避免示例教用户使用旧版本。
 
+## 分支与发布流程
+
+`main` 启用了分支保护：
+
+| 规则 | 状态 |
+|---|:---:|
+| 禁止 force push | ✅ |
+| 禁止删除分支 | ✅ |
+| 要求状态检查（`sign` + `actionlint`）通过 | ✅ strict（需与 main 同步） |
+| 管理员绕过 | ✅ 允许 |
+
+含义：普通协作者与自动化 token 必须走 PR 且检查通过；仓库管理员可直接推送。
+
+标签有独立规则：`refs/tags/v*.*.*` 禁止删除与更新（`v1.0.0`、`v1.1.0` 一旦发布即不可变），
+`v1` 浮动标签不受限制。
+
+### 发布新版本
+
+```bash
+# 1. 打不可变版本标签
+git tag -a v1.2.0 -m "v1.2.0"
+
+# 2. 移动浮动主版本标签
+git tag -f -a v1 -m "v1: 指向最新 1.x"
+
+# 3. 推送
+git push origin v1.2.0
+git push -f origin v1
+```
+
+⚠️ `v1.2.0` 推送后**不可更改**——标签规则会拒绝任何 update 与 delete。
+版本号打错只能发一个新版本，不能覆盖。
+
+`v1` 是唯一允许强推的标签，因为它必须跟随最新兼容版本。
+
 ## 提交信息
 
 采用 Conventional Commits：
