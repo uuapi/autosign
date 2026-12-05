@@ -2,18 +2,20 @@ name: Lint workflows
 
 # 用 actionlint 守护 workflow 语法：以后改 .github/workflows 或 examples 时，
 # 语法错误、表达式错误、上下文误用会在 CI 里直接暴露，而不是等到推送后才炸。
+#
+# 直接用官方 Docker 镜像，不依赖第三方 action：
+# 之前用 raven-actions/actionlint@v2，它会去下载 actionlint 的 release 资源，
+# 该资源 404 导致整步失败。少一层依赖，少一个故障点。
 on:
   push:
     branches: [main, master]
     paths:
       - '.github/workflows/**'
       - 'examples/**'
-      - 'action.yml'
   pull_request:
     paths:
       - '.github/workflows/**'
       - 'examples/**'
-      - 'action.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,10 +27,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # -shellcheck= 关闭 shellcheck 集成，只校验 workflow 结构本身
+      # （run: 里的 bash 由 scripts/sign-apks.sh 的 bash -n 单独把关）
       - name: Run actionlint
-        uses: raven-actions/actionlint@v2
-        with:
-          # 若该 action 不支持 files 输入，会退化为默认行为（仅检查 .github/workflows）
-          files: |
-            .github/workflows/*.yml
-            examples/*.yml
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD:/repo" --workdir /repo \
+            rhysd/actionlint:latest -color -shellcheck= \
+            .github/workflows/*.yml examples/*.yml
