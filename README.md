@@ -1,5 +1,9 @@
 # apk-autosign
 
+[![Self test](https://github.com/uuapi/autosign/actions/workflows/self-test.yml/badge.svg)](https://github.com/uuapi/autosign/actions/workflows/self-test.yml)
+[![Lint workflows](https://github.com/uuapi/autosign/actions/workflows/lint-workflows.yml/badge.svg)](https://github.com/uuapi/autosign/actions/workflows/lint-workflows.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 用**你自己的密钥**给 APK 自动签名 —— 部署在 GitHub 上，任何新项目一行引用就生效。
 
 ```
@@ -199,6 +203,7 @@ INPUT_APK_PATH=./download INPUT_OUTPUT_DIR=./signed ./scripts/sign-apks.sh
 | `build-tools-version` | | `''` | 留空自动选最新可用版本 |
 | `zipalign` | | `true` | 签名前是否对齐 |
 | `fail-on-verify-error` | | `true` | 校验失败是否让步骤失败 |
+| `expected-cert-sha256` | | `''` | 期望的证书指纹。设置后若实际密钥不符立即中止，防止 Secrets 配错 |
 
 ### 输出
 
@@ -219,6 +224,13 @@ INPUT_APK_PATH=./download INPUT_OUTPUT_DIR=./signed ./scripts/sign-apks.sh
 
 对 `.aab` 用 `jarsigner` 重签（`apksigner` 只处理 APK）。
 
+几个刻意的行为：
+
+- **校验失败一律删除产物**，输出目录里永远只会留下通过校验的文件
+- **同名输入直接报错**，不会让两个不同目录下的 `app.apk` 静默互相覆盖
+- **输出目录自动剪枝**，指向包含历史产物的目录时不会把上次的结果再签一遍
+- 结果同时写入 Actions 的 **Job Summary**，不用翻日志就能看到签名结果和指纹
+
 ---
 
 ## 四、安全须知
@@ -228,13 +240,25 @@ INPUT_APK_PATH=./download INPUT_OUTPUT_DIR=./signed ./scripts/sign-apks.sh
 1. **密钥库只存在 Secrets 里**。Action 运行时把它解码到 `$RUNNER_TEMP`（权限 600），
    job 结束由 `if: always()` 步骤删除，且 runner 本身是一次性的。
 2. **绝不要 `echo` 密码或 Base64**。GitHub 会自动打码 Secret，但自己别主动打印。
-3. **不要用 `pull_request_target` 触发签名**。那会把 Secrets 暴露给来自 fork 的 PR。
+3. **密码不经过命令行参数**。签名时用 `apksigner --ks-pass env:AUTOSIGN_KS_PASS`，
+   密码通过环境变量传递，不会出现在 `ps` 能看到的进程参数里。
+   （例外：`.aab` 走 `jarsigner`，它没有等价的环境变量方案。）
+4. **用 `expected-cert-sha256` 上保险**。把正确指纹写进 workflow 后，一旦 Secrets
+   被换成别的密钥，构建会立刻失败而不是静默产出错误签名的包：
+
+   ```yaml
+   expected-cert-sha256: 32:89:30:99:07:01:B2:2A:...:26:A9:A8
+   ```
+
+   指纹可以从 `keytool -list -v -keystore personal.keystore` 的 `SHA256:` 行复制，
+   带冒号大写也没关系（工具会归一化）。
+5. **不要用 `pull_request_target` 触发签名**。那会把 Secrets 暴露给来自 fork 的 PR。
    用 `pull_request` —— fork PR 默认拿不到任何 Secret。
-4. **建议加 Environment 保护**（Settings → Environments → 新建 `release`）：
+6. **建议加 Environment 保护**（Settings → Environments → 新建 `release`）：
    勾选 Required reviewers，并把签名 job 设为 `environment: release`。
    这样每次签名都要你手动点确认，等于给密钥上了第二把锁。
-5. **别上传 keystore 作为 artifact**。Artifact 在公开仓库对所有人可见。
-6. 定期轮换密码；`gh secret set` 覆盖即可，密钥库本身可以不变。
+7. **别上传 keystore 作为 artifact**。Artifact 在公开仓库对所有人可见。
+8. 定期轮换密码；`gh secret set` 覆盖即可，密钥库本身可以不变。
 
 ---
 
@@ -271,6 +295,7 @@ INPUT_APK_PATH=./download INPUT_OUTPUT_DIR=./signed ./scripts/sign-apks.sh
 ```
 apk-autosign/
 ├── action.yml                          # 复合 Action（云端核心）
+├── CHANGELOG.md                        # 版本变更记录
 ├── scripts/
 │   ├── sign-apks.sh                    # Linux/macOS 批量签名脚本
 │   ├── setup-local.ps1                 # Windows 一键初始化
@@ -279,7 +304,8 @@ apk-autosign/
 │   ├── autosign.init.gradle            # 全局 Gradle 注入（~/.gradle/init.d/）
 │   └── signing.gradle                  # 项目内显式引用版
 ├── .github/workflows/
-│   └── self-test.yml                   # 自测：造 APK → 签名 → 校验指纹
+│   ├── self-test.yml                   # 自测：造 APK → 签名 → 校验指纹
+│   └── lint-workflows.yml              # actionlint 守护 workflow 语法
 └── examples/                           # 示例，不参与本仓库 CI，复制到目标项目使用
     ├── build-and-sign.yml              # 自己项目构建后签名
     └── resign-upstream.yml             # 上游 release 自动重签

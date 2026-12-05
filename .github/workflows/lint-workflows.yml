@@ -1,0 +1,34 @@
+name: Lint workflows
+
+# 用 actionlint 守护 workflow 语法：以后改 .github/workflows 或 examples 时，
+# 语法错误、表达式错误、上下文误用会在 CI 里直接暴露，而不是等到推送后才炸。
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - '.github/workflows/**'
+      - 'examples/**'
+      - 'action.yml'
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - 'examples/**'
+      - 'action.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run actionlint
+        uses: raven-actions/actionlint@v2
+        with:
+          # 若该 action 不支持 files 输入，会退化为默认行为（仅检查 .github/workflows）
+          files: |
+            .github/workflows/*.yml
+            examples/*.yml

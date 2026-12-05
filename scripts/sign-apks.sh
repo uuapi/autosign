@@ -24,11 +24,22 @@ OUT_DIR="${INPUT_OUTPUT_DIR:-autosign-out}"
 BT_WANT="${INPUT_BUILD_TOOLS_VERSION:-}"
 DO_ZIPALIGN="${INPUT_ZIPALIGN:-true}"
 FAIL_ON_VERIFY="${INPUT_FAIL_ON_VERIFY_ERROR:-true}"
+EXPECTED_SHA="${INPUT_EXPECTED_CERT_SHA256:-}"
 
 step() { printf '\n==> %s\n' "$*"; }
 log()  { printf '    %s\n' "$*"; }
 warn() { printf '    [!!] %s\n' "$*" >&2; }
 die()  { printf '    [XX] %s\n' "$*" >&2; exit 1; }
+
+# 密码改用环境变量传给 apksigner，避免出现在进程参数（ps 可见）里。
+# apksigner 支持 --ks-pass env:<VAR>，见 PasswordRetriever。
+export AUTOSIGN_KS_PASS="$KS_PASS"
+export AUTOSIGN_KEY_PASS="$KEY_PASS"
+
+# 指纹归一化：去冒号、去空格、转小写（keytool 输出与 apksigner 输出格式不同）
+normalize_sha() {
+  printf '%s' "$1" | tr -d ': \r\n' | tr 'A-F' 'a-f'
+}
 
 # ------------------------------------------------------------------ 参数校验
 step "参数检查"
@@ -89,9 +100,15 @@ log "build-tools : $BT"
 
 # ------------------------------------------------------------------ 收集目标
 step "收集待签名文件"
-TARGETS=""
+mkdir -p "$OUT_DIR"
+OUT_ABS="$(cd "$OUT_DIR" && pwd)"
+
 if [ -d "$APK_PATH" ]; then
-  TARGETS="$(find "$APK_PATH" -type f \( -name '*.apk' -o -name '*.aab' \) | sort)"
+  IN_ABS="$(cd "$APK_PATH" && pwd)"
+  [ "$IN_ABS" != "$OUT_ABS" ] || die "输入目录与输出目录相同，拒绝执行（会把产物再签一遍）"
+  # -path ... -prune：跳过输出目录，避免重复签名上次的产物
+  TARGETS="$(find "$IN_ABS" -path "$OUT_ABS" -prune -o \
+               -type f \( -name '*.apk' -o -name '*.aab' \) -print | sort)"
 elif [ -f "$APK_PATH" ]; then
   TARGETS="$APK_PATH"
 else
@@ -104,13 +121,21 @@ fi
 COUNT="$(printf '%s\n' "$TARGETS" | grep -c . || true)"
 log "共 $COUNT 个文件"
 
-mkdir -p "$OUT_DIR"
-
 # ------------------------------------------------------------------ 逐个签名
 CERT_SHA=""
 SIGNED_LIST=""
+FAIL_LIST=""
+OUT_NAMES=""
 FAILED=0
 OK_COUNT=0
+
+# 记录一个失败（用于汇总与 Job Summary）
+mark_failed() {
+  local name="$1" reason="$2"
+  warn "$reason"
+  FAIL_LIST="${FAIL_LIST}- \`${name}\` — ${reason}"$'\n'
+  FAILED=$((FAILED + 1))
+}
 
 while IFS= read -r f; do
   [ -n "$f" ] || continue
@@ -118,28 +143,37 @@ while IFS= read -r f; do
   ext="${base##*.}"
   printf '\n--- %s\n' "$base"
 
+  # 同名文件会写到同一个输出路径，静默覆盖是灾难，直接报错
+  if printf '%s' "$OUT_NAMES" | grep -Fxq -- "$base"; then
+    mark_failed "$base" "输出文件名冲突（存在多个同名输入），请分批处理"
+    continue
+  fi
+  OUT_NAMES="${OUT_NAMES}${base}"$'\n'
+
   case "$ext" in
     apks)
-      warn "跳过 $base：.apks 是 bundletool 归档，请先用 bundletool 解包"
-      FAILED=$((FAILED + 1))
+      mark_failed "$base" "跳过 .apks：这是 bundletool 归档，请先解包成 APK"
       continue
       ;;
     aab)
-      # AAB 用 jarsigner 重签（apksigner 只处理 APK）
+      # AAB 用 jarsigner 重签（apksigner 只处理 APK）。
+      # 注意：jarsigner 没有 env:/file: 密码方案，只能走命令行参数。
       out="$OUT_DIR/$base"
       cp -f "$f" "$out"
-      if ! jarsigner -keystore "$KEYSTORE" -storepass "$KS_PASS" \
-            -keypass "$KEY_PASS" "$out" "$KEY_ALIAS" >/dev/null 2>&1; then
-        warn "jarsigner 签名失败: $base"
-        FAILED=$((FAILED + 1))
+      if ! jarsigner -keystore "$KEYSTORE" \
+            -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+            -digestalg SHA-256 -sigalg SHA256withRSA \
+            "$out" "$KEY_ALIAS" >/dev/null 2>&1; then
+        rm -f "$out"
+        mark_failed "$base" "jarsigner 签名失败"
         continue
       fi
       if ! jarsigner -verify "$out" >/dev/null 2>&1; then
-        warn "AAB 校验失败: $base"
-        FAILED=$((FAILED + 1))
+        rm -f "$out"
+        mark_failed "$base" "AAB 校验失败"
         continue
       fi
-      log "OK  $base -> $out"
+      log "OK  $base"
       SIGNED_LIST="${SIGNED_LIST}${base}"$'\n'
       OK_COUNT=$((OK_COUNT + 1))
       continue
@@ -157,39 +191,53 @@ while IFS= read -r f; do
 
   if [ "$DO_ZIPALIGN" = "true" ]; then
     if ! ZIP_OUT="$("$ZIPALIGN" -p -f 4 "$f" "$TMP/aligned.apk" 2>&1)"; then
-      warn "zipalign 失败: $base"
       printf '%s\n' "$ZIP_OUT" | sed 's/^/      /' >&2
-      FAILED=$((FAILED + 1))
       rm -rf "$TMP"
+      mark_failed "$base" "zipalign 失败"
       continue
     fi
     SRC="$TMP/aligned.apk"
   fi
 
   out="$OUT_DIR/$base"
-  if ! "$APKSIGNER" sign \
+  if ! SIGN_OUT="$("$APKSIGNER" sign \
         --ks "$KEYSTORE" \
         --ks-key-alias "$KEY_ALIAS" \
-        --ks-pass "pass:$KS_PASS" \
-        --key-pass "pass:$KEY_PASS" \
+        --ks-pass env:AUTOSIGN_KS_PASS \
+        --key-pass env:AUTOSIGN_KEY_PASS \
         --v4-signing-enabled false \
         --out "$out" \
-        "$SRC"; then
-    warn "apksigner 签名失败: $base"
-    FAILED=$((FAILED + 1))
-    rm -rf "$TMP"
+        "$SRC" 2>&1)"; then
+    printf '%s\n' "$SIGN_OUT" | sed 's/^/      /' >&2
+    rm -rf "$TMP" "$out"
+    mark_failed "$base" "apksigner 签名失败"
     continue
   fi
   rm -rf "$TMP"
 
-  VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$out" 2>&1)" || {
-    warn "签名后校验未通过: $base"
+  # 校验失败一律删掉产物：绝不让未通过校验的文件留在输出目录
+  if ! VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$out" 2>&1)"; then
     printf '%s\n' "$VERIFY_OUT" | sed 's/^/      /' >&2
-    [ "$FAIL_ON_VERIFY" = "true" ] && FAILED=$((FAILED + 1))
+    rm -f "$out"
+    if [ "$FAIL_ON_VERIFY" = "true" ]; then
+      mark_failed "$base" "签名后校验未通过"
+    else
+      warn "签名后校验未通过，已删除产物: $base"
+    fi
     continue
-  }
+  fi
 
   sha="$(printf '%s\n' "$VERIFY_OUT" | sed -n 's/.*SHA-256 digest: *//p' | head -n 1)"
+
+  # 指纹自检：防止 Secrets 配错导致用错密钥却不自知
+  if [ -n "$EXPECTED_SHA" ] && [ "$(normalize_sha "$sha")" != "$(normalize_sha "$EXPECTED_SHA")" ]; then
+    rm -f "$out"
+    die "证书指纹与 expected-cert-sha256 不一致，已中止。
+         期望: $EXPECTED_SHA
+         实际: $sha
+         请检查 AUTOSIGN_KEYSTORE_BASE64 / AUTOSIGN_KEY_ALIAS 是否配错。"
+  fi
+
   [ -n "$CERT_SHA" ] || CERT_SHA="$sha"
 
   log "OK  $base"
@@ -206,6 +254,7 @@ if [ -d "$OUT_DIR" ] && command -v sha256sum >/dev/null 2>&1; then
   [ -s "$OUT_DIR/SHA256SUMS" ] && log "已写入 $OUT_DIR/SHA256SUMS"
 fi
 
+# ------------------------------------------------------------------ 输出
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   {
     echo "signed-dir=$OUT_DIR"
@@ -218,6 +267,40 @@ else
   log "signed-dir   = $OUT_DIR"
   log "cert-sha256  = $CERT_SHA"
   log "signed-files = $(printf '%s' "$SIGNED_LIST" | tr '\n' ' ')"
+fi
+
+# ------------------------------------------------------- Job Summary（可选）
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  BT_NAME="$(basename "$BT")"
+  {
+    if [ "$FAILED" -eq 0 ]; then
+      echo "### apk-autosign — 全部成功"
+    else
+      echo "### apk-autosign — 有失败"
+    fi
+    echo
+    echo "| 项 | 值 |"
+    echo "| --- | --- |"
+    echo "| 成功 / 失败 | ${OK_COUNT} / ${FAILED} |"
+    echo "| 签名证书 SHA-256 | \`${CERT_SHA:-未获取}\` |"
+    echo "| build-tools | \`${BT_NAME}\` |"
+    echo "| zipalign | \`${DO_ZIPALIGN}\` |"
+    echo "| 输出目录 | \`${OUT_DIR}\` |"
+    if [ -n "$SIGNED_LIST" ]; then
+      echo
+      echo "<details><summary>已签名文件（${OK_COUNT}）</summary>"
+      echo
+      printf '%s' "$SIGNED_LIST" | sed 's/^/- /'
+      echo
+      echo "</details>"
+    fi
+    if [ -n "$FAIL_LIST" ]; then
+      echo
+      echo "**失败项：**"
+      echo
+      printf '%s' "$FAIL_LIST"
+    fi
+  } >> "$GITHUB_STEP_SUMMARY"
 fi
 
 # ------------------------------------------------------------------ 结果

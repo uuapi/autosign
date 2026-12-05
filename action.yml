@@ -66,6 +66,11 @@ inputs:
     required: false
     default: 'true'
 
+  expected-cert-sha256:
+    description: '（可选）期望的签名证书 SHA-256 指纹。设置后若实际使用的密钥不符则立即失败，用于防止 Secrets 配错'
+    required: false
+    default: ''
+
 outputs:
   signed-dir:
     description: '签名产物所在目录'
@@ -171,6 +176,7 @@ runs:
         INPUT_BUILD_TOOLS_VERSION: ${{ inputs.build-tools-version }}
         INPUT_ZIPALIGN: ${{ inputs.zipalign }}
         INPUT_FAIL_ON_VERIFY_ERROR: ${{ inputs.fail-on-verify-error }}
+        INPUT_EXPECTED_CERT_SHA256: ${{ inputs.expected-cert-sha256 }}
       run: |
         set -euo pipefail
         bash "${{ github.action_path }}/scripts/sign-apks.sh"
