@@ -281,10 +281,28 @@ INPUT_APK_PATH=./download INPUT_OUTPUT_DIR=./signed ./scripts/sign-apks.sh
 3. 把整个 `.android-keys`（keystore + 密码配置）打包成带时间戳的 zip
 4. **回读验证**：解包到临时目录、重新 `keytool -list`、比对指纹
    —— 没验证过的备份等于没有备份
-5. 在包内生成 `RECOVERY.md` 恢复卡片（含恢复步骤与指纹，不含密码）
+5. 在包内生成 `用途说明.txt`（恢复步骤与指纹，不含密码）
 
-备份做好后**必须**移进加密容器或密码管理器，再存一份到离线介质。
-压缩包内含明文密码，不要裸传网盘。
+加 `-Encrypt` 会再套一层 AES-256，之后可以安全上传网盘：
+
+```powershell
+.\scripts\backup-keys.ps1 -Encrypt -GeneratePassphrase
+```
+
+加密后会**解密回读比对 SHA-256**，确认可恢复才删除明文 zip。
+口令写到单独的 `口令-请移入密码管理器.txt`，与加密包**分开存放**。
+
+恢复用 `scripts/decrypt-keys.ps1`（独立脚本，不依赖备份脚本）：
+
+```powershell
+.\scripts\decrypt-keys.ps1 -File 个人Android签名密钥备份-20261205-193702.zip.enc
+```
+
+加密格式：`AUTOSIGN1 | salt(16) | iterations(4) | iv(16) | ciphertext | HMAC-SHA256(32)`，
+AES-256-CBC + HMAC-SHA256，密钥由 PBKDF2-SHA256 派生（600000 轮）。
+口令错误会因 HMAC 校验失败而明确报错，不会解出垃圾数据。
+
+> 未加密的 zip 内含明文密码，不要直接上传网盘。
 
 **忘记密码怎么办？** 只要 `.android-keys/autosign.properties` 还在，
 密码就能从里面直接读到。真正无解的是「文件和密码同时丢失」——
@@ -336,7 +354,8 @@ apk-autosign/
 │   ├── sign-apks.sh                    # Linux/macOS 批量签名脚本
 │   ├── setup-local.ps1                 # Windows 一键初始化
 │   ├── sign-local.ps1                  # Windows 批量重签
-│   └── backup-keys.ps1                 # 备份密钥库并回读验证
+│   ├── backup-keys.ps1                 # 备份密钥库并回读验证（可选 AES-256 加密）
+│   └── decrypt-keys.ps1                # 解密加密备份
 ├── gradle/
 │   ├── autosign.init.gradle            # 全局 Gradle 注入（~/.gradle/init.d/）
 │   └── signing.gradle                  # 项目内显式引用版
