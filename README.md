@@ -11,7 +11,7 @@
 | 场景 | 用什么 |
 |---|---|
 | 自己写的 APK 项目，构建后自动签 | 复合 Action `uses: uuapi/autosign@v1` |
-| 别人的 GitHub Release 想自动重签 | `.github/workflows/resign-upstream.yml` |
+| 别人的 GitHub Release 想自动重签 | `examples/resign-upstream.yml` |
 | 本地 `gradlew assembleRelease` 也想带上个人签名 | `gradle/autosign.init.gradle`（全局注入） |
 | 手上已有一堆 APK 要批量重签 | `scripts/sign-local.ps1`（Windows）/ `scripts/sign-apks.sh`（Linux/macOS） |
 
@@ -112,7 +112,7 @@ gh secret set AUTOSIGN_KEY_PASSWORD      --body '你的密码'
 
 ### A. 自己的项目：构建 → 签名 → 发版
 
-见 [`.github/workflows/example-android-project.yml`](.github/workflows/example-android-project.yml)，核心就是上面那一段。
+见 [`examples/build-and-sign.yml`](examples/build-and-sign.yml)，核心就是上面那一段。
 打 tag 时顺带发 Release：
 
 ```yaml
@@ -125,7 +125,7 @@ gh secret set AUTOSIGN_KEY_PASSWORD      --body '你的密码'
 
 ### B. 别人的 Release：定时拉取 → 重签 → 发布到你的仓库
 
-见 [`.github/workflows/resign-upstream.yml`](.github/workflows/resign-upstream.yml)。
+见 [`examples/resign-upstream.yml`](examples/resign-upstream.yml)。
 改两个变量即可：
 
 ```yaml
@@ -278,10 +278,11 @@ apk-autosign/
 ├── gradle/
 │   ├── autosign.init.gradle            # 全局 Gradle 注入（~/.gradle/init.d/）
 │   └── signing.gradle                  # 项目内显式引用版
-└── .github/workflows/
-    ├── self-test.yml                   # 自测：造 APK → 签名 → 校验指纹
-    ├── example-android-project.yml     # 示例：自己项目构建后签名
-    └── resign-upstream.yml             # 示例：上游 release 自动重签
+├── .github/workflows/
+│   └── self-test.yml                   # 自测：造 APK → 签名 → 校验指纹
+└── examples/                           # 示例，不参与本仓库 CI，复制到目标项目使用
+    ├── build-and-sign.yml              # 自己项目构建后签名
+    └── resign-upstream.yml             # 上游 release 自动重签
 ```
 
 ---

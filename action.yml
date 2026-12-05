@@ -86,22 +86,23 @@ runs:
         distribution: temurin
         java-version: '17'
 
-    - name: Set up Android SDK
-      uses: android-actions/setup-android@v3
-
-    - name: Ensure build-tools
+    - name: Ensure Android SDK
       shell: bash
       env:
         WANT: ${{ inputs.build-tools-version }}
       run: |
         set -euo pipefail
+        # GitHub 的 ubuntu / macos runner 都预装了 Android SDK，这里只做校验与兜底。
+        # 刻意不使用 android-actions/setup-android：它会执行 `sdkmanager "tools"`，
+        # 而新版 SDK 仓库已移除 tools 包，导致该 action 必然失败。
         SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
         if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
-          echo "::error::找不到 Android SDK（ANDROID_HOME 未设置）"
+          echo "::error::找不到 Android SDK（ANDROID_HOME 未设置）。请在调用本 action 之前自行安装 Android SDK。"
           exit 1
         fi
+        echo "ANDROID_HOME=$SDK"
 
-        if [ -n "$WANT" ] && [ -x "$SDK/build-tools/$WANT/apksigner" ]; then
+        if [ -n "$WANT" ] && ls "$SDK/build-tools/$WANT/apksigner" >/dev/null 2>&1; then
           echo "build-tools $WANT 已就绪"
           exit 0
         fi
@@ -113,9 +114,17 @@ runs:
         fi
 
         VER="${WANT:-35.0.0}"
-        echo "安装 build-tools;$VER ..."
-        yes | sdkmanager --licenses >/dev/null 2>&1 || true
-        sdkmanager "build-tools;$VER"
+        echo "未找到 build-tools，尝试安装 build-tools;$VER ..."
+        SDKM="$(command -v sdkmanager || true)"
+        if [ -z "$SDKM" ]; then
+          SDKM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)"
+        fi
+        if [ -z "$SDKM" ]; then
+          echo "::error::找不到 sdkmanager，无法自动安装 build-tools。请用 build-tools-version 指定已有版本，或预先安装 SDK。"
+          exit 1
+        fi
+        yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+        "$SDKM" "build-tools;$VER"
 
     - name: Prepare keystore
       shell: bash
