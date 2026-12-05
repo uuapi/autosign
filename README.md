@@ -54,6 +54,12 @@ Windows 用户也可以直接跑一键脚本，它会帮你随机生成强密码
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-local.ps1
 ```
 
+生成后**立刻**备份（会回读验证，确保备份真的能用）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\backup-keys.ps1
+```
+
 ### 第 2 步：转成 Base64 并存入 GitHub Secrets
 
 ```powershell
@@ -260,6 +266,36 @@ INPUT_APK_PATH=./download INPUT_OUTPUT_DIR=./signed ./scripts/sign-apks.sh
 7. **别上传 keystore 作为 artifact**。Artifact 在公开仓库对所有人可见。
 8. 定期轮换密码；`gh secret set` 覆盖即可，密钥库本身可以不变。
 
+### 备份与恢复演练
+
+密钥库丢了，你发布过的应用就**永远无法升级**。所以生成密钥后立刻备份：
+
+```powershell
+.\scripts\backup-keys.ps1
+```
+
+它会：
+
+1. 用配置里的密码校验 keystore 可读，打印证书指纹
+2. 导出 `personal.crt`（不含私钥，可公开）
+3. 把整个 `.android-keys`（keystore + 密码配置）打包成带时间戳的 zip
+4. **回读验证**：解包到临时目录、重新 `keytool -list`、比对指纹
+   —— 没验证过的备份等于没有备份
+5. 在包内生成 `RECOVERY.md` 恢复卡片（含恢复步骤与指纹，不含密码）
+
+备份做好后**必须**移进加密容器或密码管理器，再存一份到离线介质。
+压缩包内含明文密码，不要裸传网盘。
+
+**忘记密码怎么办？** 只要 `.android-keys/autosign.properties` 还在，
+密码就能从里面直接读到。真正无解的是「文件和密码同时丢失」——
+所以风险管理的重点不是记性，而是**多副本**。
+
+⚠️ GitHub Secrets **不是**备份：Secrets 存进去就无法读回明文，
+它能用来签名，但不能用来恢复。
+
+唯一的「后悔药」是 Google Play App Signing——如果你通过 Play 分发，
+可以申请重置上传密钥，用户无感。走 GitHub 分发则没有这个选项。
+
 ---
 
 ## 五、常见问题
@@ -299,7 +335,8 @@ apk-autosign/
 ├── scripts/
 │   ├── sign-apks.sh                    # Linux/macOS 批量签名脚本
 │   ├── setup-local.ps1                 # Windows 一键初始化
-│   └── sign-local.ps1                  # Windows 批量重签
+│   ├── sign-local.ps1                  # Windows 批量重签
+│   └── backup-keys.ps1                 # 备份密钥库并回读验证
 ├── gradle/
 │   ├── autosign.init.gradle            # 全局 Gradle 注入（~/.gradle/init.d/）
 │   └── signing.gradle                  # 项目内显式引用版

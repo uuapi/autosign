@@ -13,6 +13,8 @@
 - `scripts/sign-apks.sh`：批量签名，支持目录、单个文件、glob，APK 用 apksigner，AAB 用 jarsigner
 - `scripts/setup-local.ps1`：一键生成密钥库、写配置、收紧目录 ACL、安装全局 Gradle 注入
 - `scripts/sign-local.ps1`：Windows 批量重签 / 校验
+- `scripts/backup-keys.ps1`：备份密钥库并**回读验证**（解包 → 重新校验 → 比对指纹），
+  同时在包内生成 `RECOVERY.md` 恢复卡片
 - `gradle/autosign.init.gradle`：全局 Gradle 自动签名（`~/.gradle/init.d/`，项目零改动）
 - `gradle/signing.gradle`：项目内显式引用版
 - `examples/build-and-sign.yml`、`examples/resign-upstream.yml`：可复制的工作流模板
